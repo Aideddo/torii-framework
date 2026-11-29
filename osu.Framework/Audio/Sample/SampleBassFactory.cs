@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System.Diagnostics;
+using System.Threading;
 using osu.Framework.Audio.Mixing.Bass;
 using osu.Framework.Audio.Native;
 using osu.Framework.Bindables;
@@ -17,15 +18,19 @@ namespace osu.Framework.Audio.Sample
     {
         public string Name { get; }
 
-        public int SampleId { get; private set; }
+        private volatile int sampleId;
 
-        public override bool IsLoaded => SampleId != 0;
+        public int SampleId => sampleId;
+
+        public override bool IsLoaded => sampleId != 0;
 
         public double Length { get; private set; }
 
         internal readonly Bindable<int> PlaybackConcurrency = new Bindable<int>(Sample.DEFAULT_CONCURRENCY);
 
         private readonly BassAudioMixer mixer;
+        private readonly object loadLock = new object();
+        private bool disposed;
 
         private NativeMemoryTracker.NativeMemoryLease? memoryLease;
         private byte[]? data;
@@ -37,7 +42,12 @@ namespace osu.Framework.Audio.Sample
 
             Name = name;
 
-            EnqueueAction(loadSample);
+            // Torii: ta_sample_create is lock-free and thread-safe in torii_audio.
+            // Decode immediately on the calling (background loader) thread once the engine device
+            // is initialised so loading dozens/hundreds of beatmap hitsounds or mania keysounds
+            // never stalls AudioThread! If called before device init, UpdateDevice loads it.
+            if (ToriiAudioEngine.CurrentDevice != ToriiAudioEngine.UNINITIALISED_DEVICE)
+                loadSample();
 
             PlaybackConcurrency.BindValueChanged(updatePlaybackConcurrency);
         }
@@ -46,10 +56,11 @@ namespace osu.Framework.Audio.Sample
         {
             EnqueueAction(() =>
             {
-                if (!IsLoaded)
+                int id = sampleId;
+                if (id == 0)
                     return;
 
-                ToriiAudioNative.ta_sample_set_concurrency(ToriiAudioEngine.Handle, SampleId, concurrency.NewValue);
+                ToriiAudioNative.ta_sample_set_concurrency(ToriiAudioEngine.Handle, id, concurrency.NewValue);
             });
         }
 
@@ -61,28 +72,56 @@ namespace osu.Framework.Audio.Sample
 
         private unsafe void loadSample()
         {
-            Debug.Assert(CanPerformInline);
-            Debug.Assert(!IsLoaded);
+            byte[]? raw;
+            int concurrency;
 
-            if (data == null)
-                return;
+            lock (loadLock)
+            {
+                if (disposed || IsDisposed || sampleId != 0 || data == null)
+                    return;
 
-            byte[] raw = data;
-            data = null;
+                if (ToriiAudioEngine.CurrentDevice == ToriiAudioEngine.UNINITIALISED_DEVICE)
+                    return;
 
-            if (raw.Length < 4)
-                return;
+                if (data.Length < 4)
+                {
+                    data = null;
+                    return;
+                }
+
+                raw = data;
+                data = null;
+                concurrency = PlaybackConcurrency.Value;
+            }
+
+            int createdId;
+            TaSampleInfo info;
 
             fixed (byte* ptr = raw)
-            {
-                SampleId = ToriiAudioNative.ta_sample_create(ToriiAudioEngine.Handle, ptr, (nuint)raw.Length, PlaybackConcurrency.Value, out TaSampleInfo info);
+                createdId = ToriiAudioNative.ta_sample_create(ToriiAudioEngine.Handle, ptr, (nuint)raw.Length, concurrency, out info);
 
-                if (SampleId != 0)
+            if (createdId == 0)
+            {
+                lock (loadLock)
                 {
-                    Length = info.LengthMs;
-                    if (info.PcmBytes > 0)
-                        memoryLease = NativeMemoryTracker.AddMemory(this, info.PcmBytes);
+                    if (!disposed && !IsDisposed && sampleId == 0)
+                        data = raw;
                 }
+                return;
+            }
+
+            lock (loadLock)
+            {
+                if (disposed || IsDisposed)
+                {
+                    ToriiAudioNative.ta_sample_destroy(ToriiAudioEngine.Handle, createdId);
+                    return;
+                }
+
+                Length = info.LengthMs;
+                if (info.PcmBytes > 0)
+                    memoryLease = NativeMemoryTracker.AddMemory(this, info.PcmBytes);
+                sampleId = createdId;
             }
         }
 
@@ -100,15 +139,25 @@ namespace osu.Framework.Audio.Sample
 
         protected override void Dispose(bool disposing)
         {
-            if (IsDisposed)
-                return;
+            int idToDestroy;
+            NativeMemoryTracker.NativeMemoryLease? leaseToDispose;
 
-            if (IsLoaded)
+            lock (loadLock)
             {
-                ToriiAudioNative.ta_sample_destroy(ToriiAudioEngine.Handle, SampleId);
-                SampleId = 0;
-                memoryLease?.Dispose();
+                if (disposed)
+                    return;
+
+                disposed = true;
+                data = null;
+                idToDestroy = Interlocked.Exchange(ref sampleId, 0);
+                leaseToDispose = memoryLease;
+                memoryLease = null;
             }
+
+            if (idToDestroy != 0)
+                ToriiAudioNative.ta_sample_destroy(ToriiAudioEngine.Handle, idToDestroy);
+
+            leaseToDispose?.Dispose();
 
             base.Dispose(disposing);
         }

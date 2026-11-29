@@ -26,7 +26,11 @@ namespace osu.Framework.Audio.Track
         /// <summary>
         /// Native <c>torii_audio</c> track handle.
         /// </summary>
-        private int activeStream;
+        private volatile int activeStream;
+
+        private readonly object streamLifecycleLock = new object();
+        private bool disposed;
+        private bool attachedToMixer;
 
         /// <summary>
         /// Marks whether playback was requested by the user (and not stopped).
@@ -60,32 +64,92 @@ namespace osu.Framework.Audio.Track
                     throw new ArgumentException($"{nameof(TrackBass)} does not support {nameof(Tempo)} specifications below {tempo_minimum_supported}. Use {nameof(Frequency)} instead.");
             };
 
-            EnqueueAction(() =>
+            Preview = quick;
+
+            // Torii: ta_track_create_owned and ReadStreamToNative are thread-safe and do not touch ma_device.
+            // Perform stream read + native track creation off AudioThread whenever possible so changing
+            // beatmaps or entering gameplay never stalls AudioThread (and IsLoaded is ready immediately,
+            // avoiding synchronous blocking Seek(0) round-trips in PrepareTrackForPreview!).
+            if (ToriiAudioEngine.CurrentDevice != ToriiAudioEngine.UNINITIALISED_DEVICE && !CanPerformInline)
             {
-                Preview = quick;
-                dataStream = data;
+                loadTrackNative(data, quick);
+                EnqueueAction(attachLoadedTrack);
+            }
+            else
+            {
+                lock (streamLifecycleLock)
+                    dataStream = data;
 
-                activeStream = prepareStream(data, quick, out TaTrackInfo info);
-
-                // We've copied the stream bytes into native memory — release managed stream immediately!
-                dataStream?.Dispose();
-                dataStream = null;
-
-                if (activeStream != 0)
+                EnqueueAction(() =>
                 {
-                    Length = info.LengthMs;
-                    lastSeekablePosition = info.LastSeekableMs;
-                    bitrate = info.BitrateKbps;
-                    isLoaded = true;
+                    Stream? s;
+                    lock (streamLifecycleLock)
+                    {
+                        if (disposed)
+                            return;
 
-                    pushParamsToNative();
+                        s = dataStream;
+                        dataStream = null;
+                    }
 
-                    if (Mixer is BassAudioMixer bm)
-                        bm.AddChannelToBassMix(this);
-                }
-            });
+                    if (s != null)
+                        loadTrackNative(s, quick);
+                    attachLoadedTrack();
+                });
+            }
 
             InvalidateState();
+        }
+
+        private void loadTrackNative(Stream data, bool quick)
+        {
+            int createdHandle;
+            TaTrackInfo info;
+            try
+            {
+                createdHandle = prepareStream(data, quick, out info);
+            }
+            finally
+            {
+                // We've copied the stream bytes into native memory — release managed stream immediately!
+                data.Dispose();
+            }
+
+            if (createdHandle == 0)
+                return;
+
+            lock (streamLifecycleLock)
+            {
+                if (disposed || IsDisposed)
+                {
+                    ToriiAudioNative.ta_track_destroy(ToriiAudioEngine.Handle, createdHandle);
+                    return;
+                }
+
+                Length = info.LengthMs;
+                lastSeekablePosition = info.LastSeekableMs;
+                bitrate = info.BitrateKbps;
+                activeStream = createdHandle;
+                // Volatile publish LAST so any thread observing IsLoaded == true sees Length/activeStream on ARM64.
+                isLoaded = true;
+            }
+        }
+
+        private void attachLoadedTrack()
+        {
+            lock (streamLifecycleLock)
+            {
+                if (disposed || IsDisposed || activeStream == 0)
+                    return;
+
+                pushParamsToNative();
+
+                if (Mixer is BassAudioMixer bm)
+                {
+                    bm.AddChannelToBassMix(this);
+                    attachedToMixer = true;
+                }
+            }
         }
 
         private unsafe int prepareStream(Stream data, bool quick, out TaTrackInfo info)
@@ -303,8 +367,14 @@ namespace osu.Framework.Audio.Track
             {
                 base.Mixer = value;
 
-                if (Mixer != null && activeStream != 0)
-                    bassMixer.AddChannelToBassMix(this);
+                lock (streamLifecycleLock)
+                {
+                    if (!disposed && Mixer != null && activeStream != 0)
+                    {
+                        bassMixer.AddChannelToBassMix(this);
+                        attachedToMixer = true;
+                    }
+                }
             }
         }
 
@@ -327,20 +397,27 @@ namespace osu.Framework.Audio.Track
 
         protected override void Dispose(bool disposing)
         {
-            if (IsDisposed)
-                return;
-
-            if (activeStream != 0)
+            int handleToDestroy;
+            lock (streamLifecycleLock)
             {
+                if (disposed)
+                    return;
+
+                disposed = true;
                 isRunning = false;
-                if (Mixer is BassAudioMixer bm)
+
+                if (attachedToMixer && activeStream != 0 && Mixer is BassAudioMixer bm)
                     bm.StreamFree(this);
-                ToriiAudioNative.ta_track_destroy(ToriiAudioEngine.Handle, activeStream);
-                activeStream = 0;
+
+                attachedToMixer = false;
+                handleToDestroy = Interlocked.Exchange(ref activeStream, 0);
+
+                dataStream?.Dispose();
+                dataStream = null;
             }
 
-            dataStream?.Dispose();
-            dataStream = null;
+            if (handleToDestroy != 0)
+                ToriiAudioNative.ta_track_destroy(ToriiAudioEngine.Handle, handleToDestroy);
 
             base.Dispose(disposing);
         }

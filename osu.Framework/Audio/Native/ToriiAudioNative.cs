@@ -411,14 +411,19 @@ namespace osu.Framework.Audio.Native
         {
             get
             {
-                if (engineHandle != IntPtr.Zero)
-                    return engineHandle;
+                IntPtr existing = System.Threading.Volatile.Read(ref engineHandle);
+                if (existing != IntPtr.Zero)
+                    return existing;
 
                 lock (init_lock)
                 {
-                    if (engineHandle == IntPtr.Zero)
-                        engineHandle = ToriiAudioNative.ta_engine_create();
-                    return engineHandle;
+                    existing = System.Threading.Volatile.Read(ref engineHandle);
+                    if (existing == IntPtr.Zero)
+                    {
+                        existing = ToriiAudioNative.ta_engine_create();
+                        System.Threading.Volatile.Write(ref engineHandle, existing);
+                    }
+                    return existing;
                 }
             }
         }
