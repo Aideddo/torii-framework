@@ -25,6 +25,12 @@ namespace osu.Framework.Android
 
         public override Size ClientSize => ClientSizeOverride ?? base.ClientSize;
 
+        /// <summary>
+        /// Torii: with a <see cref="ClientSizeOverride"/>, the cursor is kept on the panel, as nothing else can be pointed at.
+        /// A relative (captured) mouse would otherwise move it off the panel, and on outside the window lose it to the system.
+        /// </summary>
+        protected override bool AlwaysConfineCursor => ClientSizeOverride != null;
+
         private readonly BindableBool? externalIsActive;
 
         /// <summary>

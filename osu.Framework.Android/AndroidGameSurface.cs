@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Runtime.Versioning;
 using Android.Content;
 using Android.Runtime;
 using Org.Libsdl.App;
@@ -14,7 +15,7 @@ using AndroidX.Window.Layout;
 
 namespace osu.Framework.Android
 {
-    internal class AndroidGameSurface : SDLSurface
+    internal class AndroidGameSurface : SDLSurface, ViewTreeObserver.IOnGlobalFocusChangeListener, View.IOnCapturedPointerListener
     {
         private AndroidGameActivity activity { get; } = null!;
 
@@ -39,6 +40,8 @@ namespace osu.Framework.Android
             {
                 // disable ugly green border when view is focused via hardware keyboard/mouse.
                 DefaultFocusHighlightEnabled = false;
+
+                ViewTreeObserver?.AddOnGlobalFocusChangeListener(this);
             }
         }
 
@@ -57,6 +60,68 @@ namespace osu.Framework.Android
             base.HandleResume();
             isSurfaceReady = true;
         }
+
+        #region Captured mouse
+
+        /*
+         * Torii: passes the events of a captured mouse (SDL's relative mouse mode, see View.RequestPointerCapture) on to SDL.
+         *
+         * SDL only takes hover moves and scrolls from them, but a captured mouse moves with ACTION_MOVE (buttons held or not) and clicks with
+         * ACTION_BUTTON_PRESS and ACTION_BUTTON_RELEASE, so everything but its wheel was lost. Meta Quest exposes mice only as relative devices,
+         * which reach an immersive app this way alone.
+         *
+         * Android hands captured events to the focused view, which while text is input is SDL's hidden text field rather than this surface,
+         * so whichever view of the window takes focus passes them here too.
+         */
+
+        [SupportedOSPlatform("android26.0")]
+        public override bool OnCapturedPointerEvent(MotionEvent? e) => handleCapturedPointerEvent(e);
+
+        [SupportedOSPlatform("android26.0")]
+        bool View.IOnCapturedPointerListener.OnCapturedPointer(View? view, MotionEvent? e) => handleCapturedPointerEvent(e);
+
+        void ViewTreeObserver.IOnGlobalFocusChangeListener.OnGlobalFocusChanged(View? oldFocus, View? newFocus)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(26) && newFocus != null && newFocus != this)
+                newFocus.SetOnCapturedPointerListener(this);
+        }
+
+        [SupportedOSPlatform("android26.0")]
+        private static bool handleCapturedPointerEvent(MotionEvent? e)
+        {
+            if (e == null)
+                return false;
+
+            switch (e.ActionMasked)
+            {
+                case MotionEventActions.Move:
+                case MotionEventActions.HoverMove:
+                    // The coordinates of a captured event are the movement since the last one.
+                    SDLActivity.OnNativeMouse(0, (int)MotionEventActions.Move, e.GetX(0), e.GetY(0), true);
+                    return true;
+
+                case MotionEventActions.ButtonPress:
+                case MotionEventActions.ButtonRelease:
+                    // SDL tells which button changed from the new button state, and takes presses and releases as down and up.
+                    var action = e.ActionMasked == MotionEventActions.ButtonPress ? MotionEventActions.Down : MotionEventActions.Up;
+                    SDLActivity.OnNativeMouse((int)e.ButtonState, (int)action, 0, 0, true);
+                    return true;
+
+                case MotionEventActions.Down:
+                case MotionEventActions.Up:
+                    // Followed by the button press or release, which is what's handled.
+                    return true;
+
+                case MotionEventActions.Scroll:
+                    SDLActivity.OnNativeMouse(0, (int)MotionEventActions.Scroll, e.GetAxisValue(Axis.Hscroll, 0), e.GetAxisValue(Axis.Vscroll, 0), false);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        #endregion
 
         public override WindowInsets? OnApplyWindowInsets(View? view, WindowInsets? insets)
         {
