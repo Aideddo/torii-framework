@@ -30,7 +30,16 @@ namespace osu.Framework.Platform.SDL3
 
             WindowMode.BindValueChanged(_ => updateConfineMode());
             ConfineMouseMode.BindValueChanged(_ => updateConfineMode());
+
+            if (AlwaysConfineCursor)
+                updateConfineMode();
         }
+
+        /// <summary>
+        /// Torii: whether the cursor is kept in the window regardless of <see cref="ConfineMouseMode"/>, for windows with nothing outside them
+        /// to point at (e.g. the panel of an immersive XR app).
+        /// </summary>
+        protected virtual bool AlwaysConfineCursor => false;
 
         private bool relativeMouseMode;
 
@@ -646,12 +655,12 @@ namespace osu.Framework.Platform.SDL3
 
         private void updateConfineMode()
         {
-            bool confine = false;
+            bool confine = AlwaysConfineCursor;
 
             switch (ConfineMouseMode.Value)
             {
                 case Input.ConfineMouseMode.Fullscreen:
-                    confine = WindowMode.Value != Configuration.WindowMode.Windowed;
+                    confine |= WindowMode.Value != Configuration.WindowMode.Windowed;
                     break;
 
                 case Input.ConfineMouseMode.Always:

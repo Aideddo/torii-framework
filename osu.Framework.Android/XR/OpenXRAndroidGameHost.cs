@@ -7,6 +7,7 @@ using System.Drawing;
 using System.Linq;
 using osu.Framework.Graphics.Rendering;
 using osu.Framework.Input.Handlers;
+using osu.Framework.Input.Handlers.Touch;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Framework.Platform.OpenXR;
@@ -61,8 +62,16 @@ namespace osu.Framework.Android.XR
 
         public override ExternalRenderTarget GetExternalRenderTarget(string name) => OpenXR.GetExternalRenderTarget(name);
 
+        /// <remarks>
+        /// Touch input on the Android window is left out: the window is never seen in VR, where the game is shown on an OpenXR panel
+        /// and pointed at with the controllers (<see cref="OpenXRHostController.ControllerInput"/>). Touches on it only come from the system
+        /// (e.g. older Horizon OS sends one when the system keyboard takes focus) and would land on the panel at a meaningless position,
+        /// such as the toolbar's settings button.
+        /// </remarks>
         protected override IEnumerable<InputHandler> CreateAvailableInputHandlers()
-            => base.CreateAvailableInputHandlers().Prepend(OpenXR.ControllerInput);
+            => base.CreateAvailableInputHandlers()
+                   .Where(h => h is not TouchHandler)
+                   .Prepend(OpenXR.ControllerInput);
 
         protected override void UpdateFrame()
         {
