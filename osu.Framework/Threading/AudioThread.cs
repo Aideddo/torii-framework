@@ -159,7 +159,7 @@ namespace osu.Framework.Threading
             }
             else
             {
-                mode = TaDeviceMode.LowLatencyShared;
+                mode = useExperimentalWasapi ? TaDeviceMode.LowLatencyShared : TaDeviceMode.LegacyShared;
             }
 
             byte* errBuf = stackalloc byte[256];
