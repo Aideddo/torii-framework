@@ -48,6 +48,7 @@ namespace osu.Framework.Configuration
             // torii: opt-in para que el modo Unlimited descapee tambien el update/input/audio (no solo
             // el draw). por default false: Unlimited capea el update al rate de input/audio elegido.
             SetDefault(FrameworkSetting.AllowDangerousUnlimitedNoCap, false);
+            SetDefault(FrameworkSetting.AllowTearing, true);
 
 #pragma warning disable 618
             SetDefault(FrameworkSetting.MapAbsoluteInputToWindow, false);
@@ -109,6 +110,7 @@ namespace osu.Framework.Configuration
         ConfineMouseMode,
         FrameSync,
         AllowDangerousUnlimitedNoCap,
+        AllowTearing,
         ExecutionMode,
 
         ShowUnicode,

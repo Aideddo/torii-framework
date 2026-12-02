@@ -76,6 +76,11 @@ namespace osu.Framework.Graphics
         protected virtual bool CanRedraw => true;
 
         /// <summary>
+        /// Torii: whether to bypass offscreen buffering completely and draw <see cref="Child"/> directly to the current target.
+        /// </summary>
+        protected virtual bool BypassBuffer => false;
+
+        /// <summary>
         /// Retrieves the version of the state of this <see cref="DrawNode"/>.
         /// The <see cref="BufferedDrawNode"/> will only re-render if this version is greater than that of the rendered <see cref="IFrameBuffer"/>s.
         /// </summary>
@@ -87,6 +92,12 @@ namespace osu.Framework.Graphics
 
         protected sealed override void Draw(IRenderer renderer)
         {
+            if (BypassBuffer)
+            {
+                DrawOther(Child, renderer);
+                return;
+            }
+
             if (!SharedData.IsInitialised)
                 SharedData.Initialise(renderer);
 

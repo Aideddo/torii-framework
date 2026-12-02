@@ -9,6 +9,8 @@ using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Primitives;
 using osu.Framework.Graphics.Rendering;
 using osu.Framework.Graphics.Shaders;
+using osu.Framework.Utils;
+using osuTK;
 
 namespace osu.Framework.Graphics.Sprites
 {
@@ -105,6 +107,9 @@ namespace osu.Framework.Graphics.Sprites
             protected new BufferedContainerView<T> Source => (BufferedContainerView<T>)base.Source;
 
             private Quad screenSpaceDrawQuad;
+            private RectangleF normalizedTextureRect;
+            private bool useSubRect;
+            private bool isEmpty;
             private BufferedDrawNodeSharedData shared;
             private bool displayOriginalEffects;
 
@@ -122,8 +127,63 @@ namespace osu.Framework.Graphics.Sprites
             {
                 base.ApplyState();
 
-                screenSpaceDrawQuad = Source.synchronisedDrawQuad ? Source.container.ScreenSpaceDrawQuad : Source.ScreenSpaceDrawQuad;
                 shared = Source.sharedData;
+
+                if (Source.container == null || shared == null)
+                {
+                    isEmpty = true;
+                    return;
+                }
+
+                isEmpty = false;
+                useSubRect = false;
+
+                if (Source.synchronisedDrawQuad)
+                {
+                    Quad containerQuad = Source.container.ScreenSpaceDrawQuad;
+                    bool hasOwnBounds = Source.RelativeSizeAxes != Axes.None || Source.Size != Vector2.Zero;
+                    bool containerAxisAligned = Precision.AlmostEquals(containerQuad.TopLeft.Y, containerQuad.TopRight.Y, 0.01f)
+                                                && Precision.AlmostEquals(containerQuad.TopLeft.X, containerQuad.BottomLeft.X, 0.01f);
+
+                    if (hasOwnBounds && containerAxisAligned)
+                    {
+                        // Torii: crop SynchronisedDrawQuad to the intersection of the view's own bounds and the
+                        // source framebuffer's bounds with exact sub-UVs. Avoids submitting a full-screen quad
+                        // for every small glass panel, wedge, footer, or toolbar.
+                        RectangleF containerRect = containerQuad.AABBFloat;
+                        RectangleF viewRect = Source.ScreenSpaceDrawQuad.AABBFloat;
+
+                        if (containerRect.Width <= 0 || containerRect.Height <= 0)
+                        {
+                            isEmpty = true;
+                            return;
+                        }
+
+                        RectangleF clipped = RectangleF.Intersect(containerRect, viewRect);
+
+                        if (clipped.Width <= 0 || clipped.Height <= 0)
+                        {
+                            isEmpty = true;
+                            return;
+                        }
+
+                        screenSpaceDrawQuad = clipped;
+                        normalizedTextureRect = new RectangleF(
+                            (clipped.Left - containerRect.Left) / containerRect.Width,
+                            (clipped.Top - containerRect.Top) / containerRect.Height,
+                            clipped.Width / containerRect.Width,
+                            clipped.Height / containerRect.Height);
+                        useSubRect = true;
+                    }
+                    else
+                    {
+                        screenSpaceDrawQuad = containerQuad;
+                    }
+                }
+                else
+                {
+                    screenSpaceDrawQuad = Source.ScreenSpaceDrawQuad;
+                }
 
                 displayOriginalEffects = Source.displayOriginalEffects;
                 sourceDrawsOriginal = Source.container.DrawOriginal;
@@ -136,7 +196,10 @@ namespace osu.Framework.Graphics.Sprites
             {
                 base.Draw(renderer);
 
-                if (shared?.MainBuffer?.Texture.Available != true || shared.DrawVersion == -1)
+                if (isEmpty || shared?.MainBuffer?.Texture.Available != true || shared.DrawVersion == -1)
+                    return;
+
+                if (DrawColourInfo.Colour.MaxAlpha <= 0 && DrawColourInfo.Blending.Source == BlendingType.SrcAlpha)
                     return;
 
                 BindTextureShader(renderer);
@@ -152,6 +215,24 @@ namespace osu.Framework.Graphics.Sprites
                 UnbindTextureShader(renderer);
             }
 
+            private void drawBuffer(IRenderer renderer, IFrameBuffer buffer, ColourInfo colour)
+            {
+                if (useSubRect)
+                {
+                    var tex = buffer.Texture;
+                    var texCoords = new RectangleF(
+                        normalizedTextureRect.X * tex.DisplayWidth,
+                        normalizedTextureRect.Y * tex.DisplayHeight,
+                        normalizedTextureRect.Width * tex.DisplayWidth,
+                        normalizedTextureRect.Height * tex.DisplayHeight);
+                    renderer.DrawQuad(tex, screenSpaceDrawQuad, colour, textureCoords: texCoords);
+                }
+                else
+                {
+                    renderer.DrawFrameBuffer(buffer, screenSpaceDrawQuad, colour);
+                }
+            }
+
             private void drawMainBuffer(IRenderer renderer)
             {
                 // If the original was drawn, draw it.
@@ -161,7 +242,7 @@ namespace osu.Framework.Graphics.Sprites
                     return;
 
                 renderer.SetBlend(DrawColourInfo.Blending);
-                renderer.DrawFrameBuffer(shared.MainBuffer, screenSpaceDrawQuad, DrawColourInfo.Colour);
+                drawBuffer(renderer, shared.MainBuffer, DrawColourInfo.Colour);
             }
 
             private void drawEffectBuffer(IRenderer renderer)
@@ -173,7 +254,7 @@ namespace osu.Framework.Graphics.Sprites
                 ColourInfo finalEffectColour = DrawColourInfo.Colour;
                 finalEffectColour.ApplyChild(sourceEffectColour);
 
-                renderer.DrawFrameBuffer(shared.CurrentEffectBuffer, screenSpaceDrawQuad, DrawColourInfo.Colour);
+                drawBuffer(renderer, shared.CurrentEffectBuffer, DrawColourInfo.Colour);
             }
 
             /// <summary>

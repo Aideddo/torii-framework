@@ -339,6 +339,25 @@ namespace osu.Framework.Graphics.Containers
         /// </remarks>
         public bool Frozen { get; set; }
 
+        private bool bypass;
+
+        /// <summary>
+        /// Torii: when true, skips allocating/binding/blitting the offscreen framebuffer and draws children directly
+        /// to the active render target (zero FBO overhead, e.g. during active gameplay when no glass overlay is visible).
+        /// </summary>
+        public bool Bypass
+        {
+            get => bypass;
+            set
+            {
+                if (bypass == value)
+                    return;
+
+                bypass = value;
+                Invalidate(Invalidation.DrawNode);
+            }
+        }
+
         /// <summary>
         /// Torii: the time of the last change that had the buffer drawn again, in this container's clock.
         /// With <see cref="TrackSubtreeChanges"/>, tells how long the contents have been unchanged.

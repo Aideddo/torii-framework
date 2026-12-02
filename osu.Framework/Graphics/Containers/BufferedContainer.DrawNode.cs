@@ -26,6 +26,7 @@ namespace osu.Framework.Graphics.Containers
             protected new CompositeDrawableDrawNode Child => (CompositeDrawableDrawNode)base.Child;
 
             private bool drawOriginal;
+            private bool bypass;
             private ColourInfo effectColour;
             private BlendingParameters effectBlending;
             private EffectPlacement effectPlacement;
@@ -56,6 +57,7 @@ namespace osu.Framework.Graphics.Containers
                 effectPlacement = Source.EffectPlacement;
 
                 drawOriginal = Source.DrawOriginal;
+                bypass = Source.Bypass;
                 blurSigma = Source.BlurSigma;
                 blurRadius = new Vector2I(Blur.KernelSize(blurSigma.X), Blur.KernelSize(blurSigma.Y));
                 blurRotation = Source.BlurRotation;
@@ -82,6 +84,8 @@ namespace osu.Framework.Graphics.Containers
 
             protected override bool CanRedraw => !ChildrenOutdated;
 
+            protected override bool BypassBuffer => bypass;
+
             protected override void PopulateContents(IRenderer renderer)
             {
                 base.PopulateContents(renderer);
@@ -89,9 +93,16 @@ namespace osu.Framework.Graphics.Containers
                 if (blurRadius.X > 0 || blurRadius.Y > 0 || grayscaleStrength > 0)
                 {
                     renderer.PushScissorState(false);
+                    renderer.SetBlend(BlendingParameters.None);
 
-                    if (blurRadius.X > 0) drawBlurredFrameBuffer(renderer, blurRadius.X, blurSigma.X, blurRotation);
-                    if (blurRadius.Y > 0) drawBlurredFrameBuffer(renderer, blurRadius.Y, blurSigma.Y, blurRotation + 90);
+                    if (blurRadius.X > 0 || blurRadius.Y > 0)
+                    {
+                        blurShader.Bind();
+                        if (blurRadius.X > 0) drawBlurredFrameBuffer(renderer, blurRadius.X, blurSigma.X, blurRotation);
+                        if (blurRadius.Y > 0) drawBlurredFrameBuffer(renderer, blurRadius.Y, blurSigma.Y, blurRotation + 90);
+                        blurShader.Unbind();
+                    }
+
                     if (grayscaleStrength > 0) drawGrayscaleFrameBuffer(renderer, grayscaleStrength);
 
                     renderer.PopScissorState();
@@ -124,8 +135,6 @@ namespace osu.Framework.Graphics.Containers
                 IFrameBuffer current = SharedData.CurrentEffectBuffer;
                 IFrameBuffer target = SharedData.GetNextEffectBuffer();
 
-                renderer.SetBlend(BlendingParameters.None);
-
                 using (BindFrameBuffer(target))
                 {
                     float radians = float.DegreesToRadians(blurRotation);
@@ -139,9 +148,7 @@ namespace osu.Framework.Graphics.Containers
                     };
 
                     blurShader.BindUniformBlock("m_BlurParameters", blurParametersBuffer);
-                    blurShader.Bind();
                     renderer.DrawFrameBuffer(current, new RectangleF(0, 0, current.Texture.Width, current.Texture.Height), ColourInfo.SingleColour(Color4.White));
-                    blurShader.Unbind();
                 }
             }
 

@@ -514,8 +514,9 @@ namespace osu.Framework.Platform
 
             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
             // the monitor's refresh cycle correctly.
+            // Torii: configurable via FrameworkSetting.AllowTearing (works in Fullscreen, Borderless, and Win11 flip-model Windowed).
             bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
-            Renderer.AllowTearing = windowMode.Value == WindowMode.Fullscreen && !isVrr;
+            Renderer.AllowTearing = (allowTearing?.Value ?? true) && !isVrr;
 
             TripleBuffer<DrawNode>.Buffer buffer;
 
@@ -1237,6 +1238,8 @@ namespace osu.Framework.Platform
         // draw). gateado en updateFrameSyncMode; el toggle "I am stupid" del juego lo prende.
         private Bindable<bool> allowDangerousUnlimitedNoCap;
 
+        private Bindable<bool> allowTearing;
+
         /// <summary>
         /// Torii: the input/audio/update thread rate (Hz). Driven by the in-game
         /// "Input/audio thread rate" setting — OsuGameBase wires it from
@@ -1302,6 +1305,8 @@ namespace osu.Framework.Platform
 
             allowDangerousUnlimitedNoCap = Config.GetBindable<bool>(FrameworkSetting.AllowDangerousUnlimitedNoCap);
             allowDangerousUnlimitedNoCap.BindValueChanged(_ => updateFrameSyncMode());
+
+            allowTearing = Config.GetBindable<bool>(FrameworkSetting.AllowTearing);
 
             // Torii: re-evaluate frame-sync rates whenever the input/audio thread
             // Hz changes (OsuGameBase sets this from OsuSetting.ToriiInputAudioHz).

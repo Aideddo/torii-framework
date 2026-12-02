@@ -37,6 +37,7 @@ namespace osu.Framework.Audio
 
         private TaError lastFaultedError = TaError.Ok;
         private int lastFaultedDevice = -1;
+        private string currentPhysicalDefaultDeviceName;
 
         /// <summary>
         /// The manager component responsible for audio tracks (e.g. songs).
@@ -220,7 +221,7 @@ namespace osu.Framework.Audio
                         {
                             if (CheckForDeviceChanges(audioDevices) || ToriiAudioNative.ta_device_is_lost(ToriiAudioEngine.Handle) != 0)
                                 syncAudioDevices();
-                            Thread.Sleep(2500);
+                            Thread.Sleep(1500);
                         }
                         catch
                         {
@@ -322,6 +323,7 @@ namespace osu.Framework.Audio
                 if (!InitBass(deviceId))
                     return false;
 
+                currentPhysicalDefaultDeviceName = deviceId == default_device_index ? getPhysicalDefaultDeviceName(audioDevices) : null;
                 UpdateDevice(deviceId);
                 return true;
             }
@@ -496,6 +498,17 @@ namespace osu.Framework.Audio
             return devices.MoveToImmutable();
         }
 
+        private static string getPhysicalDefaultDeviceName(ImmutableArray<AudioDeviceInfo> devices)
+        {
+            for (int i = BASS_INTERNAL_DEVICE_COUNT; i < devices.Length; i++)
+            {
+                if (devices[i].IsDefault && devices[i].IsEnabled)
+                    return devices[i].Name;
+            }
+
+            return null;
+        }
+
         protected virtual bool IsCurrentDeviceValid()
         {
             if (ToriiAudioNative.ta_device_is_lost(ToriiAudioEngine.Handle) != 0)
@@ -507,6 +520,16 @@ namespace osu.Framework.Audio
 
             var device = audioDevices[current];
             bool isFallback = string.IsNullOrEmpty(AudioDevice.Value) ? !device.IsDefault : device.Name != AudioDevice.Value;
+
+            // Torii: when following the OS Default device, detect when Windows switches the default playback
+            // endpoint (e.g. plugging in a USB DAC/headset) so torii_audio seamlessly reinitialises onto it.
+            if (string.IsNullOrEmpty(AudioDevice.Value) && current == default_device_index)
+            {
+                string physicalDefault = getPhysicalDefaultDeviceName(audioDevices);
+                if (!string.Equals(physicalDefault, currentPhysicalDefaultDeviceName, StringComparison.Ordinal))
+                    return false;
+            }
+
             return device.IsEnabled && device.IsInitialized && !isFallback;
         }
 
