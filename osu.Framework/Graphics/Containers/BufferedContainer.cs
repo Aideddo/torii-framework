@@ -324,7 +324,7 @@ namespace osu.Framework.Graphics.Containers
         }
 
         private long childrenUpdateVersion = -1;
-        protected override bool RequiresChildrenUpdate => base.RequiresChildrenUpdate && !Frozen && (TrackSubtreeChanges || childrenUpdateVersion != updateVersion);
+        protected override bool RequiresChildrenUpdate => base.RequiresChildrenUpdate && (bypass || (!Frozen && (TrackSubtreeChanges || childrenUpdateVersion != updateVersion)));
 
         /// <summary>
         /// Torii: with a cached frame buffer, stop updating the children and generating their draw nodes: only the cached buffer is drawn,
@@ -354,7 +354,7 @@ namespace osu.Framework.Graphics.Containers
                     return;
 
                 bypass = value;
-                Invalidate(Invalidation.DrawNode);
+                Invalidate(Invalidation.DrawNode | Invalidation.Colour);
             }
         }
 
@@ -397,7 +397,7 @@ namespace osu.Framework.Graphics.Containers
 
         internal override DrawNode GenerateDrawNodeSubtree(ulong frame, int treeIndex, bool forceNewDrawNode)
         {
-            if (!TrackSubtreeChanges || !UsingCachedFrameBuffer)
+            if (bypass || !TrackSubtreeChanges || !UsingCachedFrameBuffer)
                 return base.GenerateDrawNodeSubtree(frame, treeIndex, forceNewDrawNode);
 
             // Frozen and the buffer holds the current contents (as far as this thread can tell: the draw thread is the one drawing and
@@ -490,10 +490,15 @@ namespace osu.Framework.Graphics.Containers
         public DrawColourInfo? FrameBufferDrawColour => base.DrawColourInfo;
 
         // Children should not receive the true colour to avoid colour doubling when the frame-buffers are rendered to the back-buffer.
+        // Torii: when Bypass is true, the offscreen frame-buffer blit is skipped and children draw directly to the active target,
+        // so children must inherit base.DrawColourInfo (e.g. background dim and fade transforms from ancestor containers).
         public override DrawColourInfo DrawColourInfo
         {
             get
             {
+                if (bypass)
+                    return base.DrawColourInfo;
+
                 // Todo: This is incorrect.
                 var blending = Blending;
                 blending.ApplyDefaultToInherited();
