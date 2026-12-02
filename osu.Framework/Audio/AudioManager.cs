@@ -38,6 +38,9 @@ namespace osu.Framework.Audio
         private TaError lastFaultedError = TaError.Ok;
         private int lastFaultedDevice = -1;
         private string currentPhysicalDefaultDeviceName;
+        private bool sessionLowLatencyDisabled;
+        private bool sessionExclusiveDisabled;
+        private string sessionFallbackDeviceKey;
 
         /// <summary>
         /// The manager component responsible for audio tracks (e.g. songs).
@@ -89,6 +92,15 @@ namespace osu.Framework.Audio
         /// Whether to use low-latency WASAPI event-driven initialisation on Windows.
         /// </summary>
         public readonly BindableBool UseExperimentalWasapi = new BindableBool();
+
+        /// <summary>
+        /// Whether the currently active output device is genuinely running in low-latency mode
+        /// (LowLatencyShared or Exclusive) rather than having fallen back to LegacyShared for this session.
+        /// Clock offsets and auto-offset calibration should observe this bindable instead of <see cref="UseExperimentalWasapi"/>.
+        /// </summary>
+        public IBindable<bool> EffectiveUseExperimentalWasapi => effectiveUseExperimentalWasapi;
+
+        private readonly BindableBool effectiveUseExperimentalWasapi = new BindableBool();
 
         /// <summary>
         /// Whether WASAPI should take exclusive control of the output device.
@@ -182,10 +194,16 @@ namespace osu.Framework.Audio
                 config.BindWith(FrameworkSetting.VolumeMusic, VolumeTrack);
             }
 
-            AudioDevice.ValueChanged += _ => scheduler.AddOnce(initCurrentDevice);
-            UseExperimentalWasapi.ValueChanged += _ => scheduler.AddOnce(initCurrentDevice);
-            UseExclusiveWasapi.ValueChanged += _ => scheduler.AddOnce(initCurrentDevice);
-            ExclusiveUpdatePeriodMs.ValueChanged += _ => scheduler.AddOnce(initCurrentDevice);
+            AudioDevice.ValueChanged += _ => scheduler.AddOnce(resetSessionFallbackAndInit);
+            UseExperimentalWasapi.ValueChanged += e =>
+            {
+                if (ToriiAudioEngine.CurrentDevice == ToriiAudioEngine.NO_SOUND_DEVICE || ToriiAudioEngine.CurrentDevice == ToriiAudioEngine.UNINITIALISED_DEVICE)
+                    effectiveUseExperimentalWasapi.Value = e.NewValue;
+                scheduler.AddOnce(resetSessionFallbackAndInit);
+            };
+            UseExclusiveWasapi.ValueChanged += _ => scheduler.AddOnce(resetSessionFallbackAndInit);
+            ExclusiveUpdatePeriodMs.ValueChanged += _ => scheduler.AddOnce(resetSessionFallbackAndInit);
+            effectiveUseExperimentalWasapi.Value = UseExperimentalWasapi.Value;
             GlobalMixerHandle.ValueChanged += handle => usingGlobalMixer.Value = handle.NewValue.HasValue;
 
             AddItem(TrackMixer = createAudioMixer(null, nameof(TrackMixer)));
@@ -329,40 +347,62 @@ namespace osu.Framework.Audio
             }
         }
 
+        private void resetSessionFallbackAndInit()
+        {
+            sessionLowLatencyDisabled = false;
+            sessionExclusiveDisabled = false;
+            sessionFallbackDeviceKey = null;
+            initCurrentDevice();
+        }
+
         /// <summary>
         /// Initialises the native <c>torii_audio</c> output device.
         /// Virtual so unit tests (e.g. <c>AudioManagerWithDeviceLoss</c>) can override device init.
         /// </summary>
         protected virtual bool InitBass(int device)
         {
-            bool success = attemptInit();
+            string resolvedName = audioDevices.ElementAtOrDefault(device).Name ?? string.Empty;
+            string physDefault = device == default_device_index ? (getPhysicalDefaultDeviceName(audioDevices) ?? string.Empty) : string.Empty;
+            string deviceKey = $"{device}|{resolvedName}|{physDefault}";
 
-            if (success || !UseExperimentalWasapi.Value)
+            if (sessionFallbackDeviceKey != deviceKey)
+            {
+                sessionLowLatencyDisabled = false;
+                sessionExclusiveDisabled = false;
+                sessionFallbackDeviceKey = deviceKey;
+            }
+
+            bool wantLowLatency = UseExperimentalWasapi.Value && !sessionLowLatencyDisabled;
+            bool wantExclusive = wantLowLatency && UseExclusiveWasapi.Value && !sessionExclusiveDisabled;
+
+            bool success = attemptInit(wantLowLatency, wantExclusive);
+
+            if (success || !wantLowLatency)
                 return success;
 
-            // Busy means another app holds exclusive mode right now — keep user's config intact!
+            // Busy means another app holds exclusive mode right now - keep user's config intact!
             bool deviceBusy = ToriiAudioEngine.LastError == TaError.Busy;
 
-            if (UseExclusiveWasapi.Value && !deviceBusy)
+            if (wantExclusive && !deviceBusy)
             {
-                Logger.Log($"Audio device {device} failed to initialise with exclusive WASAPI, falling back to low-latency shared", level: LogLevel.Important);
-                UseExclusiveWasapi.Value = false;
+                Logger.Log($"Audio device {device} failed to initialise with exclusive WASAPI, falling back to low-latency shared for this session", level: LogLevel.Important);
+                sessionExclusiveDisabled = true;
 
-                if (attemptInit())
+                if (attemptInit(true, false))
                     return true;
             }
 
             if (deviceBusy)
                 return false;
 
-            Logger.Log($"Audio device {device} failed to initialise with low-latency WASAPI, falling back to legacy shared", level: LogLevel.Error);
-            UseExperimentalWasapi.Value = false;
-            return attemptInit();
+            Logger.Log($"Audio device {device} failed to initialise with low-latency WASAPI, falling back to legacy shared for this session", level: LogLevel.Error);
+            sessionLowLatencyDisabled = true;
+            return attemptInit(false, false);
 
-            bool attemptInit()
+            bool attemptInit(bool useLowLatency, bool useExclusive)
             {
                 thread.ExclusiveUpdatePeriodMs = ExclusiveUpdatePeriodMs.Value;
-                bool innerSuccess = thread.InitDevice(device, UseExperimentalWasapi.Value, UseExclusiveWasapi.Value);
+                bool innerSuccess = thread.InitDevice(device, useLowLatency, useExclusive);
 
                 if (!innerSuccess)
                 {
@@ -385,8 +425,12 @@ namespace osu.Framework.Audio
 
                 var deviceInfo = audioDevices.ElementAtOrDefault(device);
                 var caps = ToriiAudioEngine.ActiveCaps;
+                var actualMode = (TaDeviceMode)caps.ActualMode;
+                effectiveUseExperimentalWasapi.Value = actualMode == TaDeviceMode.NoSound
+                    ? UseExperimentalWasapi.Value
+                    : (actualMode == TaDeviceMode.LowLatencyShared || actualMode == TaDeviceMode.Exclusive);
 
-                Logger.Log($@"🔈 torii_audio initialised (miniaudio + Signalsmith Stretch)
+                Logger.Log($@"🔈 torii_audio initialised (miniaudio + Signalsmith Stretch, RAW+ProAudio+NoOffload)
                           Backend:       {caps.GetBackendName()}
                           Device:        {deviceInfo.Name}
                           Mode:          {(TaDeviceMode)caps.ActualMode}

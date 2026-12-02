@@ -152,6 +152,11 @@ namespace osu.Framework.Threading
                 else
                     mode = TaDeviceMode.LegacyShared;
             }
+            else if (RuntimeInfo.OS == RuntimeInfo.Platform.Android)
+            {
+                // Android AAudio Exclusive MMAP (auto-falls back to Shared in torii_audio on init or start failure).
+                mode = (useExperimentalWasapi && exclusiveWasapi) ? TaDeviceMode.Exclusive : TaDeviceMode.LowLatencyShared;
+            }
             else
             {
                 mode = TaDeviceMode.LowLatencyShared;

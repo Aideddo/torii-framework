@@ -27,7 +27,7 @@ namespace osu.Framework.Audio.Sample
 
         protected override SampleChannel CreateChannel()
         {
-            var channel = new SampleChannelBass(this);
+            var channel = new SampleChannelBass(this, mixer);
             mixer.Add(channel);
             return channel;
         }
