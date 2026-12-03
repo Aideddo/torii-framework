@@ -509,13 +509,19 @@ namespace osu.Framework.Platform
             if (ExecutionState != ExecutionState.Running)
                 return;
 
+            bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
+
+            // Torii: use hybrid sleep+spin frame pacing on DrawThread only while active and not minimised in VRR mode,
+            // eliminating OS timer jitter and VSync ceiling collisions without burning CPU in the background.
+            if (DrawThread != null)
+                DrawThread.Clock.PreciseFramePacing = isVrr && IsActive.Value && Window.WindowState != WindowState.Minimised;
+
             if (Window.WindowState == WindowState.Minimised)
                 return;
 
             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
             // the monitor's refresh cycle correctly.
             // Torii: configurable via FrameworkSetting.AllowTearing (works in Fullscreen, Borderless, and Win11 flip-model Windowed).
-            bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
             Renderer.AllowTearing = (allowTearing?.Value ?? true) && !isVrr;
 
             TripleBuffer<DrawNode>.Buffer buffer;
@@ -591,9 +597,12 @@ namespace osu.Framework.Platform
         {
             Renderer.SwapBuffers();
 
-            if (Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL && Renderer.VerticalSync && RuntimeInfo.OS != RuntimeInfo.Platform.Android)
-                // without waiting (i.e. glFinish), vsync is basically unplayable due to the extra latency introduced.
-                // we will likely want to give the user control over this in the future as an advanced setting.
+            if (Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL
+                && Renderer.VerticalSync
+                && frameSyncMode.Value != FrameSync.VSyncVRR
+                && RuntimeInfo.OS != RuntimeInfo.Platform.Android)
+                // without waiting (i.e. glFinish), fixed-refresh vsync is basically unplayable due to the extra latency introduced.
+                // Torii: skip glFinish in VSyncVRR since DrawThread already paces frames below refresh rate and glFinish stalls VRR pacing.
                 Renderer.WaitUntilIdle();
         }
 
@@ -1440,10 +1449,9 @@ namespace osu.Framework.Platform
                     break;
 
                 case FrameSync.VSyncVRR:
-                    // If VRR is enabled, cap FPS slightly *below* the refresh rate to avoid the FIFO filling up which would cause
-                    // significant latency. Note that this optimization is *only* possible on VRR displays because it would cause
-                    // periodic stutters on fixed refresh rate displays.
-                    drawLimiter = Math.Min(refreshRate * 0.985, Math.Max(refreshRate - 2, 0));
+                    // If VRR is enabled, cap FPS ~3% (at least 2 Hz) below refresh rate to keep frame delivery comfortably
+                    // inside the VRR window without bouncing off the VSync ceiling (144Hz -> ~139.7Hz, 240Hz -> ~232.8Hz).
+                    drawLimiter = Math.Min(refreshRate * 0.97, Math.Max(refreshRate - 2, 0));
                     updateLimiter = drawLimiter * 4;
                     break;
 

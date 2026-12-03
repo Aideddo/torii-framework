@@ -29,6 +29,13 @@ namespace osu.Framework.Timing
         public bool Throttling = true;
 
         /// <summary>
+        /// Torii: when enabled (used on DrawThread while active under <see cref="Configuration.FrameSync.VSyncVRR"/>),
+        /// replaces pure OS timer sleep with hybrid OS sleep + short high-resolution spin tail and bounds catch-up debt.
+        /// This removes the ~0.5-1.5 ms timer jitter and catch-up bursts that collide with the VSync ceiling on VRR panels.
+        /// </summary>
+        public bool PreciseFramePacing;
+
+        /// <summary>
         /// The time spent in a Thread.Sleep state during the last frame.
         /// </summary>
         public double TimeSlept { get; private set; }
@@ -67,8 +74,17 @@ namespace osu.Framework.Timing
 
             accumulatedSleepError += excessFrameTime - TimeSlept;
 
-            // Never allow the sleep error to become too negative and induce too many catch-up frames
-            accumulatedSleepError = Math.Max(-1000 / 30.0, accumulatedSleepError);
+            if (PreciseFramePacing)
+            {
+                // Under VRR, never bank multi-frame catch-up debt: catch-up bursts run faster than the VRR cap
+                // and slam into the display's VSync ceiling, causing multi-frame micro-stutter cascades.
+                accumulatedSleepError = Math.Clamp(accumulatedSleepError, -0.5, 0.5);
+            }
+            else
+            {
+                // Never allow the sleep error to become too negative and induce too many catch-up frames
+                accumulatedSleepError = Math.Max(-1000 / 30.0, accumulatedSleepError);
+            }
         }
 
         private double sleepAndUpdateCurrent(double milliseconds)
@@ -79,6 +95,26 @@ namespace osu.Framework.Timing
                 return 0;
 
             double before = CurrentTime;
+
+            if (PreciseFramePacing)
+            {
+                const double spin_margin_ms = 1.5;
+                double targetTime = before + milliseconds;
+                double sleepMs = milliseconds - spin_margin_ms;
+
+                if (sleepMs > 0.5)
+                {
+                    TimeSpan sleepSpan = TimeSpan.FromMilliseconds(sleepMs);
+
+                    if (nativeSleep?.Sleep(sleepSpan) != true)
+                        Thread.Sleep(sleepSpan);
+                }
+
+                while (SourceTime < targetTime)
+                    Thread.SpinWait(1);
+
+                return (CurrentTime = SourceTime) - before;
+            }
 
             TimeSpan timeSpan = TimeSpan.FromMilliseconds(milliseconds);
 
