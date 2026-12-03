@@ -115,5 +115,40 @@ namespace osu.Framework.Tests.Audio
             bass.RunOnAudioThread(() => channel.Stop());
             Assert.That(channel.Playing, Is.False);
         }
+
+        [Test]
+        public void TestFirstPlayRespectsZeroVolumeAndSubsequentPlaysUseFastPath()
+        {
+            // Mark SampleStore as bound to root AudioManager and mute it (simulating 0% master volume).
+            bass.SampleStore.IsBoundToParent = true;
+            bass.SampleStore.Volume.Value = 0;
+
+            var freshSample = bass.GetSample();
+
+            // First play happens before factory.AddItem(freshSample) has bound adjustments on AudioThread.
+            // Must NOT take the lock-free fast-path (which would blast volume=1.0).
+            var firstChannel = (SampleChannelBass)freshSample.Play();
+            Assert.That(firstChannel.UsedFastPath, Is.False);
+            Assert.That(firstChannel.LastPushedVolume, Is.EqualTo(-1f));
+
+            bass.Update();
+            Assert.That(firstChannel.LastPushedVolume, Is.EqualTo(0f));
+
+            // Second play on the same now-bound sample takes the lock-free fast-path with exact 0.0 volume.
+            var secondChannel = (SampleChannelBass)freshSample.Play();
+            Assert.That(secondChannel.UsedFastPath, Is.True);
+            Assert.That(secondChannel.LastPushedVolume, Is.EqualTo(0f));
+
+            // Changing parent volume (e.g. inactive window fade to 0.25) is reflected immediately on fast-path.
+            bass.SampleStore.Volume.Value = 0.25;
+            var thirdChannel = (SampleChannelBass)freshSample.Play();
+            Assert.That(thirdChannel.UsedFastPath, Is.True);
+            Assert.That(thirdChannel.LastPushedVolume, Is.EqualTo(0.25f).Within(0.001f));
+
+            firstChannel.Stop();
+            secondChannel.Stop();
+            thirdChannel.Stop();
+            bass.Update();
+        }
     }
 }

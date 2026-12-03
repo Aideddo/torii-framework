@@ -20,15 +20,21 @@ namespace osu.Framework.Audio.Sample
     {
         private readonly ResourceStore<byte[]> store;
         private readonly AudioMixer mixer;
+        private readonly SampleStore parentStore;
+
+        internal volatile bool IsBoundToParent;
+
+        internal bool HasRootAdjustments => IsBoundToParent && (parentStore?.HasRootAdjustments ?? true);
 
         private readonly Dictionary<string, SampleBassFactory> factories = new Dictionary<string, SampleBassFactory>();
 
         public int PlaybackConcurrency { get; set; } = Sample.DEFAULT_CONCURRENCY;
 
-        internal SampleStore([NotNull] IResourceStore<byte[]> store, [NotNull] AudioMixer mixer)
+        internal SampleStore([NotNull] IResourceStore<byte[]> store, [NotNull] AudioMixer mixer, SampleStore parentStore = null)
         {
             this.store = new ResourceStore<byte[]>(store);
             this.mixer = mixer;
+            this.parentStore = parentStore;
 
             AddExtension(@"wav");
             AddExtension(@"mp3");
@@ -49,7 +55,7 @@ namespace osu.Framework.Audio.Sample
                     this.LogIfNonBackgroundThread(name);
 
                     byte[] data = store.Get(name);
-                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer) { PlaybackConcurrency = { Value = PlaybackConcurrency } };
+                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer, this) { PlaybackConcurrency = { Value = PlaybackConcurrency } };
 
                     if (factory != null)
                         AddItem(factory);
@@ -69,6 +75,26 @@ namespace osu.Framework.Audio.Sample
                 if (factories.Remove(name, out var factory))
                     RemoveItem(factory);
             }
+        }
+
+        protected override void ItemAdded(AdjustableAudioComponent item)
+        {
+            base.ItemAdded(item);
+
+            if (item is SampleStore childStore)
+                childStore.IsBoundToParent = true;
+            else if (item is SampleBassFactory factory)
+                factory.IsBoundToStore = true;
+        }
+
+        protected override void ItemRemoved(AdjustableAudioComponent item)
+        {
+            base.ItemRemoved(item);
+
+            if (item is SampleStore childStore)
+                childStore.IsBoundToParent = false;
+            else if (item is SampleBassFactory factory)
+                factory.IsBoundToStore = false;
         }
 
         protected override void UpdateState()

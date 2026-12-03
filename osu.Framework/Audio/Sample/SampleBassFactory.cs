@@ -29,16 +29,22 @@ namespace osu.Framework.Audio.Sample
         internal readonly Bindable<int> PlaybackConcurrency = new Bindable<int>(Sample.DEFAULT_CONCURRENCY);
 
         private readonly BassAudioMixer mixer;
+        private readonly SampleStore? store;
         private readonly object loadLock = new object();
         private bool disposed;
+
+        internal volatile bool IsBoundToStore;
+
+        internal bool HasRootAdjustments => IsBoundToStore && (store?.HasRootAdjustments ?? false);
 
         private NativeMemoryTracker.NativeMemoryLease? memoryLease;
         private byte[]? data;
 
-        public SampleBassFactory(byte[] data, string name, BassAudioMixer mixer)
+        public SampleBassFactory(byte[] data, string name, BassAudioMixer mixer, SampleStore? store = null)
         {
             this.data = data;
             this.mixer = mixer;
+            this.store = store;
 
             Name = name;
 
@@ -132,6 +138,14 @@ namespace osu.Framework.Audio.Sample
             AddItem(sample);
         }
 
+        protected override void ItemAdded(AdjustableAudioComponent item)
+        {
+            base.ItemAdded(item);
+
+            if (item is SampleBass s)
+                s.IsBoundToFactory = true;
+        }
+
         ~SampleBassFactory()
         {
             Dispose(false);
@@ -148,6 +162,7 @@ namespace osu.Framework.Audio.Sample
                     return;
 
                 disposed = true;
+                IsBoundToStore = false;
                 data = null;
                 idToDestroy = Interlocked.Exchange(ref sampleId, 0);
                 leaseToDispose = memoryLease;

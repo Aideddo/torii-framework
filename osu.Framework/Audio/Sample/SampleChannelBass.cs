@@ -23,6 +23,9 @@ namespace osu.Framework.Audio.Sample
         private volatile bool stoppedByUser;
         private volatile bool customMixerPending;
 
+        internal bool UsedFastPath { get; private set; }
+        internal float LastPushedVolume { get; private set; } = -1f;
+
         internal void OnMixerAddRequested(AudioMixer target)
         {
             if (!ReferenceEquals(target, initialMixer))
@@ -94,7 +97,16 @@ namespace osu.Framework.Audio.Sample
             ObjectDisposedException.ThrowIf(IsDisposed, this);
 
             bool isFirstPlay = !Played;
-            bool allowFastPath = !CanPerformInline && isFirstPlay && !Looping && !customMixerPending && !stoppedByUser;
+            // Only use the lock-free fast-path once the sample and its parent factory/store are bound
+            // all the way up to AudioManager. Otherwise sample.AggregateVolume is still unbound (1.0),
+            // which would blast first-play UI/hover sounds at full volume even when master volume is 0%
+            // and then hard-step to 0 on AudioThread a few ms later.
+            bool allowFastPath = !CanPerformInline
+                                 && isFirstPlay
+                                 && !Looping
+                                 && !customMixerPending
+                                 && !stoppedByUser
+                                 && sample.CanUseFastPath;
 
             // Snapshot effective params BEFORE base.Play() (which binds sample adjustments asynchronously
             // on AudioThread). For a fresh non-looping hitsound on the default SampleMixer,
@@ -170,6 +182,8 @@ namespace osu.Framework.Audio.Sample
                     return false;
 
                 IntPtr eng = ToriiAudioEngine.Handle;
+                UsedFastPath = true;
+                LastPushedVolume = vol;
                 ToriiAudioNative.ta_sample_channel_set_params(eng, ch, vol, bal, freq, 0);
 
                 ((IBassAudioChannel)this).MixerChannelPaused = false;
@@ -227,10 +241,12 @@ namespace osu.Framework.Audio.Sample
             if (ch == 0)
                 return;
 
+            float vol = (float)Math.Clamp(AggregateVolume.Value, 0.0, 1.0);
+            LastPushedVolume = vol;
             ToriiAudioNative.ta_sample_channel_set_params(
                 ToriiAudioEngine.Handle,
                 ch,
-                (float)Math.Clamp(AggregateVolume.Value, 0.0, 1.0),
+                vol,
                 (float)Math.Clamp(AggregateBalance.Value, -1.0, 1.0),
                 AggregateFrequency.Value,
                 Looping ? 1 : 0);

@@ -13,6 +13,10 @@ namespace osu.Framework.Audio.Sample
 
         public override double Length => factory.Length;
 
+        internal volatile bool IsBoundToFactory;
+
+        internal bool CanUseFastPath => IsBoundToFactory && factory.HasRootAdjustments;
+
         private readonly SampleBassFactory factory;
         private readonly BassAudioMixer mixer;
 
@@ -30,6 +34,12 @@ namespace osu.Framework.Audio.Sample
             var channel = new SampleChannelBass(this, mixer);
             mixer.Add(channel);
             return channel;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsBoundToFactory = false;
+            base.Dispose(disposing);
         }
     }
 }

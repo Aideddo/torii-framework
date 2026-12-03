@@ -281,6 +281,8 @@ namespace osu.Framework.Audio
             base.ItemAdded(item);
             if (item is AudioMixer mixer)
                 activeMixers.Add(mixer);
+            else if (item is SampleStore store)
+                store.IsBoundToParent = true;
         }
 
         protected override void ItemRemoved(AudioComponent item)
@@ -288,6 +290,8 @@ namespace osu.Framework.Audio
             base.ItemRemoved(item);
             if (item is AudioMixer mixer)
                 activeMixers.Remove(mixer);
+            else if (item is SampleStore store)
+                store.IsBoundToParent = false;
         }
 
         public ITrackStore GetTrackStore(IResourceStore<byte[]> store = null, AudioMixer mixer = null)
@@ -304,7 +308,7 @@ namespace osu.Framework.Audio
             if (store == null && mixer == null && applyGlobalAdjustments)
                 return globalSampleStore.Value;
 
-            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer);
+            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer, applyGlobalAdjustments ? globalSampleStore.Value : null);
             if (applyGlobalAdjustments)
                 globalSampleStore.Value.AddItem(sm);
             else
